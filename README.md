@@ -1,48 +1,35 @@
 # Ranking Simulation
 
-A simulation environment for evaluating different ranking methods for `ForecastBench`.
+Two simulation environments for `ForecastBench`:
 
-## Overview
-
-The simulation uses 2024 July forecasting round which had 111 forecasters (humans & LLMs) answering 471 questions. Each forecaster provided a forecast for each question, providing a very clean dataset that can be used to construct a simulation environment.
-
-This project currently compares three ranking methods:
-- **Brier Score**: Standard accuracy metric for probabilistic predictions
-- **Brier Skill Score (BSS)**: Performance relative to a reference model
-- **Peer Score**: Performance relative to the average of all models
-
-The simulation tests how robust these rankings are across simulations.
+1. **Ranking simulation:** testing different ranking methods for `ForecastBench`.
+2. **Cluster bootstrap coverage study:** testing the coverage of different bootstrapping methods for constructing confidence intervals for individual forecaster skill.
 
 ## Project Structure
 ```
 ranking-simulation/
-├── src/                    # Main source code
-│   └── ranking_sim.py      # Core simulation functions
-├── tests/                  # Unit tests
-│   └── test_ranking_sim.py # Test suite
-├── notebooks/              # Jupyter notebooks for development
-│   └── dev.ipynb           # Development playground
-├── data/                   # Data directory (contents not tracked)
-│   ├── raw/                # Input data
-│   ├── processed/          # Processed data
-│   └── results/            # Simulation outputs
-└── run_simulation.py       # Main script to run simulations
+├── src/                        # Main source code
+│   ├── ranking_sim.py          # Core simulation functions
+│   ├── cluster_bootstrap.py    # Cluster bootstrap coverage study
+│   └── model_release_dates.py  # LLM release dates for the coverage study
+├── tests/                      # Unit tests
+│   └── test_ranking_sim.py     # Test suite
+├── notebooks/                  # Jupyter notebooks for development
+│   └── dev.ipynb               # Development playground
+├── data/                       # Data directory (contents not tracked)
+│   ├── raw/                    # Input data
+│   ├── processed/              # Processed data
+│   └── results/                # Simulation outputs
+├── run_simulation.py           # Main script to run simulations
+└── run_cluster_bootstrap.py    # Main script to run the coverage study
 ```
 
 ## Setup
 
-Clone the Github repo. Create the expected data directories
+Clone the Github repo. Create the expected data directories and install the requirements:
 ```bash
 mkdir -p data/{raw,processed,results}
 pip install -r requirements.txt
-cp tests/data/2024_07_21_llm_and_human_leaderboard.pkl data/raw/llm_and_human_leaderboard.pkl
-```
-
-## Usage
-
-Run the simulation:
-```bash
-python run_simulation.py
 ```
 
 Run tests:
@@ -60,3 +47,49 @@ make lint
 - GNU Make
 - Python 3.7+
 - See `requirements.txt` for required Python packages
+
+---
+
+## 1. Ranking simulation
+
+### Overview
+
+The simulation uses 2024 July forecasting round which had 111 forecasters (humans & LLMs) answering 471 questions. Each forecaster provided a forecast for each question, providing a very clean dataset that can be used to construct a simulation environment.
+
+This project currently compares three ranking methods:
+- **Brier Score**: Standard accuracy metric for probabilistic predictions
+- **Brier Skill Score (BSS)**: Performance relative to a reference model
+- **Peer Score**: Performance relative to the average of all models
+
+The simulation tests how robust these rankings are across simulations.
+
+### Data
+
+Copy the July 2024 leaderboard data into `data/raw`:
+```bash
+cp tests/data/2024_07_21_llm_and_human_leaderboard.pkl data/raw/llm_and_human_leaderboard.pkl
+```
+
+### Usage
+
+```bash
+python run_simulation.py
+```
+
+---
+
+## 2. Cluster bootstrap coverage study
+
+### Overview
+
+The simulation uses several consecutive rounds of real forecasts. It draws simulated worlds by whole question (all rounds and horizons), then bootstraps each world with four resampling units: question, question × round, question × horizon, and production's question × round × horizon. It reports how often each unit's 95% intervals (Wald, percentile, pivotal, BCa, studentized) contain each model's full-data score.
+
+### Data
+
+Put ForecastBench's processed forecast sets (one folder per forecast due date) in `data/raw/forecastbench-processed-forecast-sets`. Release dates of ForecastBench's LLMs are in `src/model_release_dates.py`; add any new models there.
+
+### Usage
+
+```bash
+python run_cluster_bootstrap.py
+```
