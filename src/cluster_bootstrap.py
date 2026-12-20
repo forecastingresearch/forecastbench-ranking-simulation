@@ -77,7 +77,7 @@ FE_DROPPED_MODELS = (
     IMPUTED_MODEL,
     *ENSEMBLE_COMPARISON_MODELS,
 )
-# The same baselines as production identity keys (the "model" column)
+# The same baselines as production identity keys (the "model_pk" column)
 IMPUTED_MODEL_KEY = f"{BENCHMARK_NAME}_{BENCHMARK_NAME}_{IMPUTED_MODEL}"
 
 # Sources of market questions; all other sources are dataset questions
@@ -242,22 +242,20 @@ def select_block(config: StudyConfig) -> List[str]:
 
 
 def _model_identity(meta: dict) -> Optional[dict]:
-    """Production's model identity (model_pk) and kind.
+    """Production's model identity (model_pk) and model type flags.
 
     None if production skips the file.
     """
     org = meta.get("organization")
     model_org = meta.get("model_organization")
     model = meta.get("model")
-    if org != BENCHMARK_NAME:
-        kind = "external"
-    elif model_org == BENCHMARK_NAME:
-        kind = "comparison"  # baselines, human aggregates, ensembles
-    else:
-        kind = "forecastbench_llm"
+    external_submission = org != BENCHMARK_NAME
+    forecastbench_llm = not external_submission and model_org != BENCHMARK_NAME
+    # Baselines, human aggregates, ensembles
+    forecastbench_comparison_model = not external_submission and not forecastbench_llm
 
     run_key, variant = None, None
-    if kind == "forecastbench_llm":
+    if forecastbench_llm:
         run_key, variant = meta.get("model_run_key"), meta.get("forecast_variant_key")
         if not (isinstance(run_key, str) and isinstance(variant, str)):
             run_key, variant = _legacy_llm_identity(model_org, model)
@@ -267,11 +265,13 @@ def _model_identity(meta: dict) -> Optional[dict]:
     else:
         model_pk = f"{org}_{model_org}_{model}"
     return {
-        "model": model_pk,
-        "model_name": model,
+        "model_pk": model_pk,
+        "model": model,
         "organization": org,
         "model_organization": model_org,
-        "kind": kind,
+        "external_submission": external_submission,
+        "forecastbench_llm": forecastbench_llm,
+        "forecastbench_comparison_model": forecastbench_comparison_model,
         "model_run_key": run_key,
     }
 
@@ -311,7 +311,7 @@ def _process_file(
 ) -> Optional[pd.DataFrame]:
     """Production's per-file processing (get_df_info): filters and question keys."""
     df = df[~_is_combo(df)].copy()
-    is_comparison = identity["kind"] == "comparison"
+    is_comparison = identity["forecastbench_comparison_model"]
 
     def over_imputed(d):
         return len(d) > 0 and d["imputed"].mean() * 100 > IMPUTED_CUTOFF_PCT
@@ -329,31 +329,37 @@ def _process_file(
         return None
 
     due = pd.Timestamp(meta["forecast_due_date"][:10])
-    df["round"] = meta["forecast_due_date"][:10]
+    df["forecast_due_date"] = meta["forecast_due_date"][:10]
     df["file"] = file_name
     df["source"] = df["source"].astype(str)
     df["id"] = df["id"].astype(str)
-    df["qtype"] = np.where(df["source"].isin(MARKET_SOURCES), "market", "dataset")
+    df["question_type"] = np.where(
+        df["source"].isin(MARKET_SOURCES), "market", "dataset"
+    )
     horizon = (pd.to_datetime(df["resolution_date"].astype(str).str[:10]) - due).dt.days
-    df["horizon"] = np.where(df["qtype"] == "dataset", horizon, -1).astype(int)
+    # Production keeps the number of days for market questions too; here they are -1,
+    # since a market question has one forecast per round, whatever its horizon
+    df["horizon"] = np.where(df["question_type"] == "dataset", horizon, -1).astype(int)
     df["base_q"] = df["source"] + "|" + df["id"]
-    df["question_pk"] = df["round"] + "_" + df["base_q"]
-    is_dataset = df["qtype"] == "dataset"
+    df["question_pk"] = df["forecast_due_date"] + "_" + df["base_q"]
+    is_dataset = df["question_type"] == "dataset"
     df.loc[is_dataset, "question_pk"] += "_" + df.loc[is_dataset, "horizon"].astype(str)
     for k, v in identity.items():
         df[k] = v
     keep = [
+        "model_pk",
         "model",
-        "model_name",
         "organization",
         "model_organization",
-        "kind",
+        "external_submission",
+        "forecastbench_llm",
+        "forecastbench_comparison_model",
         "model_run_key",
         "file",
-        "round",
+        "forecast_due_date",
         "source",
         "id",
-        "qtype",
+        "question_type",
         "horizon",
         "base_q",
         "question_pk",
@@ -382,30 +388,30 @@ def load_block(data_dir: str, rounds: List[str]) -> pd.DataFrame:
     # Two files with the same identity in one round (e.g. two anonymous submissions
     # of one model) can't be told apart without production's team hashes, which the
     # processed files don't carry. Keep them as separate models, named by file.
-    n_files = df.groupby(["round", "model"])["file"].transform("nunique")
+    n_files = df.groupby(["forecast_due_date", "model_pk"])["file"].transform("nunique")
     if (n_files > 1).any():
-        dup = df.loc[n_files > 1, ["round", "model"]].drop_duplicates()
+        dup = df.loc[n_files > 1, ["forecast_due_date", "model_pk"]].drop_duplicates()
         warnings.warn(
             f"Same model identity in several files of a round, kept apart: "
             f"{dup.values.tolist()}",
             stacklevel=2,
         )
-        df.loc[n_files > 1, "model"] = (
-            df.loc[n_files > 1, "model"] + "#" + df.loc[n_files > 1, "file"]
+        df.loc[n_files > 1, "model_pk"] = (
+            df.loc[n_files > 1, "model_pk"] + "#" + df.loc[n_files > 1, "file"]
         )
 
     # Production's model set for the dataset difficulty regression
-    llm = df["kind"] == "forecastbench_llm"
+    llm = df["forecastbench_llm"]
     release = _release_dates(df.loc[llm, "model_run_key"].dropna().unique())
     age = pd.Series(np.nan, index=df.index)
     age[llm] = (
-        pd.to_datetime(df.loc[llm, "round"])
+        pd.to_datetime(df.loc[llm, "forecast_due_date"])
         - pd.to_datetime(df.loc[llm, "model_run_key"].map(release))
     ).dt.days
     df["model_age_at_due_date"] = age
     df["fe_eligible"] = (
-        ~df["model_name"].isin(FE_DROPPED_MODELS)
-        & (df["kind"] != "external")
+        ~df["model"].isin(FE_DROPPED_MODELS)
+        & ~df["external_submission"]
         & (
             (df["model_organization"] == BENCHMARK_NAME)
             | (df["model_age_at_due_date"] < MODEL_RELEASE_DAYS_CUTOFF)
@@ -435,32 +441,35 @@ def _mean_diff_adj_brier(
         return pd.Series(dtype="float64")
     df = df.assign(brier_score=brier_score(df))
     if question_fe_model is not None:
-        ref = df[df["model"] == question_fe_model]
-        question_fe = ref.set_index("question_id")["brier_score"].to_dict()
+        ref = df[df["model_pk"] == question_fe_model]
+        question_fixed_effect = ref.set_index("question_pk")["brier_score"].to_dict()
     else:
         df_fe = df[df[fe_mask_col].astype(bool)]
-        mod = pf.feols("brier_score ~ 1 | question_id + model", data=df_fe)
-        question_fe = mod.fixef()["C(question_id)"]
-    if len(question_fe) != df["question_id"].nunique():
+        mod = pf.feols("brier_score ~ 1 | question_pk + model_pk", data=df_fe)
+        question_fixed_effect = mod.fixef()["C(question_pk)"]
+    if len(question_fixed_effect) != df["question_pk"].nunique():
         raise ValueError(
-            f"Estimated num. of question effects ({len(question_fe)}) "
-            f"not equal to num. of questions ({df['question_id'].nunique()})"
+            f"Estimated num. of question effects ({len(question_fixed_effect)}) "
+            f"not equal to num. of questions ({df['question_pk'].nunique()})"
         )
-    diff_adj = df["brier_score"] - df["question_id"].map(question_fe)
-    return diff_adj.groupby(df["model"]).mean()
+    two_way_fixed_effects = df["brier_score"] - df["question_pk"].map(
+        question_fixed_effect
+    )
+    return two_way_fixed_effects.groupby(df["model_pk"]).mean()
 
 
 def score_models(df: pd.DataFrame) -> pd.DataFrame:
-    """Production's scores on the Brier Index scale, indexed by model.
+    """Production's scores on the Brier Index scale, indexed by model_pk.
 
-    df needs: model, question_id (str), qtype, forecast, resolved_to, fe_eligible.
+    df needs: model_pk, question_pk (str), question_type, forecast, resolved_to,
+    fe_eligible.
     Returns columns dataset, market, overall (NaN where a model lacks a question type).
     """
     dataset = _mean_diff_adj_brier(
-        df[df["qtype"] == "dataset"], fe_mask_col="fe_eligible"
+        df[df["question_type"] == "dataset"], fe_mask_col="fe_eligible"
     )
     market = _mean_diff_adj_brier(
-        df[df["qtype"] == "market"], question_fe_model=IMPUTED_MODEL_KEY
+        df[df["question_type"] == "market"], question_fe_model=IMPUTED_MODEL_KEY
     )
     scores = pd.concat({"dataset": dataset, "market": market}, axis=1)
     scores["overall"] = 0.5 * scores["dataset"] + 0.5 * scores["market"]
@@ -483,7 +492,7 @@ class Block:
     rounds: List[str]
     models: np.ndarray  # model ids, in the order used for score arrays
     model_code: np.ndarray  # per row
-    qtype: np.ndarray  # per row, "dataset" / "market"
+    question_type: np.ndarray  # per row, "dataset" / "market"
     forecast: np.ndarray
     resolved_to: np.ndarray
     fe_eligible: np.ndarray
@@ -498,7 +507,7 @@ class Block:
     info: dict = field(default_factory=dict)
     # Fixed-difficulty scoring: adjusted Brier per row (Brier minus the full-data
     # question effect) and score cell per row (model x question type)
-    adj: Optional[np.ndarray] = None
+    two_way_fixed_effects: Optional[np.ndarray] = None
     cell: Optional[np.ndarray] = None
 
 
@@ -507,13 +516,13 @@ def _codes(values) -> np.ndarray:
 
 
 def _score_frame(
-    block: Block, rows: np.ndarray, question_id: np.ndarray
+    block: Block, rows: np.ndarray, question_pk: np.ndarray
 ) -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "model": block.models[block.model_code[rows]],
-            "question_id": question_id.astype(str),
-            "qtype": block.qtype[rows],
+            "model_pk": block.models[block.model_code[rows]],
+            "question_pk": question_pk.astype(str),
+            "question_type": block.question_type[rows],
             "forecast": block.forecast[rows],
             "resolved_to": block.resolved_to[rows],
             "fe_eligible": block.fe_eligible[rows],
@@ -529,23 +538,23 @@ def _adjusted_brier(full: pd.DataFrame, fid: np.ndarray) -> np.ndarray:
     Forecaster's Brier score on the same forecast unit.
     """
     brier = brier_score(full).values
-    is_d = (full["qtype"] == "dataset").values
-    effect = np.full(len(full), np.nan)
+    is_d = (full["question_type"] == "dataset").values
+    question_fixed_effect = np.full(len(full), np.nan)
 
     in_fit = is_d & full["fe_eligible"].values
     d = full[in_fit].assign(brier_score=brier[in_fit])
-    fe = pf.feols("brier_score ~ 1 | question_id + model", data=d).fixef()
-    alpha = pd.Series(fe["C(question_id)"])
+    fe = pf.feols("brier_score ~ 1 | question_pk + model_pk", data=d).fixef()
+    alpha = pd.Series(fe["C(question_pk)"])
     alpha.index = alpha.index.astype(int)
-    effect[is_d] = alpha.reindex(fid[is_d]).values
+    question_fixed_effect[is_d] = alpha.reindex(fid[is_d]).values
 
-    imputed = (~is_d) & (full["model"] == IMPUTED_MODEL_KEY).values
+    imputed = (~is_d) & (full["model_pk"] == IMPUTED_MODEL_KEY).values
     ref = pd.Series(brier[imputed], index=fid[imputed])
-    effect[~is_d] = ref.reindex(fid[~is_d]).values
+    question_fixed_effect[~is_d] = ref.reindex(fid[~is_d]).values
 
-    if np.isnan(effect).any():
+    if np.isnan(question_fixed_effect).any():
         raise ValueError("Some forecast units have no question effect")
-    return brier - effect
+    return brier - question_fixed_effect
 
 
 def _cell_sums(block: Block, rows: np.ndarray, weights=None):
@@ -553,7 +562,9 @@ def _cell_sums(block: Block, rows: np.ndarray, weights=None):
     n_cells = 2 * len(block.models)
     w = np.ones(len(rows)) if weights is None else weights
     cell = block.cell[rows]
-    sums = np.bincount(cell, weights=block.adj[rows] * w, minlength=n_cells)
+    sums = np.bincount(
+        cell, weights=block.two_way_fixed_effects[rows] * w, minlength=n_cells
+    )
     counts = np.bincount(cell, weights=w, minlength=n_cells)
     return sums[None, :], counts[None, :]
 
@@ -581,30 +592,30 @@ def _fixed_scores(block: Block, sums: np.ndarray, counts: np.ndarray) -> np.ndar
 def prepare_block(df: pd.DataFrame, rounds: List[str], config: StudyConfig) -> Block:
     """Arrays, strata and full-data scores for the block."""
     if config.balanced_block:
-        n_present = df.groupby("model")["round"].nunique()
+        n_present = df.groupby("model_pk")["forecast_due_date"].nunique()
         keep = n_present[n_present == len(rounds)].index
-        df = df[df["model"].isin(keep)].reset_index(drop=True)
+        df = df[df["model_pk"].isin(keep)].reset_index(drop=True)
 
     if config.strata == "type":
-        stratum = df["qtype"].values
+        stratum = df["question_type"].values
     elif config.strata == "source":
         stratum = df["source"].values
     else:
         stratum = np.zeros(len(df), dtype=int)
 
-    models = np.array(sorted(df["model"].unique()))
-    model_code = np.searchsorted(models, df["model"].values)
+    models = np.array(sorted(df["model_pk"].unique()))
+    model_code = np.searchsorted(models, df["model_pk"].values)
     block = Block(
         rounds=rounds,
         models=models,
         model_code=model_code,
-        qtype=df["qtype"].values,
+        question_type=df["question_type"].values,
         forecast=df["forecast"].values.astype(float),
         resolved_to=df["resolved_to"].values.astype(float),
         fe_eligible=df["fe_eligible"].values.astype(bool),
         fid=_codes(df["question_pk"]),
         cluster=_codes(df["base_q"]),
-        round_code=_codes(df["round"]),
+        round_code=_codes(df["forecast_due_date"]),
         horizon=df["horizon"].values.astype(np.int64),
         stratum=_codes(stratum),
         truth=pd.DataFrame(),
@@ -614,26 +625,32 @@ def prepare_block(df: pd.DataFrame, rounds: List[str], config: StudyConfig) -> B
     rows = np.arange(len(df))
     full = _score_frame(block, rows, block.fid)
     block.truth = score_models(full).reindex(models)
-    block.adj = _adjusted_brier(full, block.fid)
-    block.cell = block.model_code * 2 + (block.qtype == "market")
+    block.two_way_fixed_effects = _adjusted_brier(full, block.fid)
+    block.cell = block.model_code * 2 + (block.question_type == "market")
     # Fixed-difficulty scoring must reproduce production's score on the full block
     check = _fixed_scores(block, *_cell_sums(block, rows))[0]
     if not np.allclose(check, block.truth.values, equal_nan=True, atol=1e-9):
         raise RuntimeError("Fixed-difficulty scores differ from the full-data truth")
 
-    info = df.groupby("model").agg(
-        model_name=("model_name", "first"),
+    info = df.groupby("model_pk").agg(
+        model=("model", "first"),
         organization=("organization", "first"),
-        kind=("kind", "first"),
-        n_rounds_present=("round", "nunique"),
+        external_submission=("external_submission", "first"),
+        forecastbench_llm=("forecastbench_llm", "first"),
+        forecastbench_comparison_model=("forecastbench_comparison_model", "first"),
+        n_rounds_present=("forecast_due_date", "nunique"),
         full_data_n_questions=("base_q", "nunique"),
     )
-    by_type = df.groupby(["model", "qtype"])["base_q"].nunique().unstack(fill_value=0)
+    by_type = (
+        df.groupby(["model_pk", "question_type"])["base_q"]
+        .nunique()
+        .unstack(fill_value=0)
+    )
     for t in ("dataset", "market"):
         info[f"full_data_n_questions_{t}"] = by_type.get(t, 0)
     block.model_info = info.reindex(models)
-    block.model_info.index.name = "model"
-    block.truth.index.name = "model"
+    block.model_info.index.name = "model_pk"
+    block.truth.index.name = "model_pk"
     block.info = {
         "rounds": rounds,
         "n_rows": len(df),
@@ -741,9 +758,9 @@ def _init_worker(block: Block, config: StudyConfig):
     warnings.filterwarnings("ignore")
 
 
-def _safe_score(block: Block, rows, question_id) -> Tuple[pd.DataFrame, bool]:
+def _safe_score(block: Block, rows, question_pk) -> Tuple[pd.DataFrame, bool]:
     try:
-        scores = score_models(_score_frame(block, rows, question_id))
+        scores = score_models(_score_frame(block, rows, question_pk))
         return scores.reindex(block.models), True
     except Exception:
         empty = pd.DataFrame(np.nan, index=block.models, columns=list(SCORE_TYPES))
@@ -888,7 +905,9 @@ def _unit_cell_sums(block: Block, rows: np.ndarray, units: "Units"):
         unit_of_row[r] = u
     key = unit_of_row * n_cells + block.cell[rows]
     size = units.n_units * n_cells
-    unit_sums = np.bincount(key, weights=block.adj[rows], minlength=size)
+    unit_sums = np.bincount(
+        key, weights=block.two_way_fixed_effects[rows], minlength=size
+    )
     unit_counts = np.bincount(key, minlength=size).astype(float)
     return (
         unit_sums.reshape(units.n_units, n_cells),
@@ -1019,7 +1038,7 @@ def run_world(w: int) -> Tuple[pd.DataFrame, pd.DataFrame]:
             for m in config.methods:
                 rec = {
                     "world": w,
-                    "model": block.models,
+                    "model_pk": block.models,
                     "score_type": st,
                     "arm": arm,
                     "method": m,
@@ -1042,19 +1061,19 @@ def _world_tracking(block: Block, rows, base_q, draw) -> pd.DataFrame:
     """Per model: questions in the world, as distinct questions and as draws."""
     d = pd.DataFrame(
         {
-            "model": block.models[block.model_code[rows]],
-            "qtype": block.qtype[rows],
+            "model_pk": block.models[block.model_code[rows]],
+            "question_type": block.question_type[rows],
             "base_q": base_q,
             "draw": draw,
         }
     )
-    out = pd.DataFrame(index=pd.Index(block.models, name="model"))
-    out["n_questions_distinct"] = d.groupby("model")["base_q"].nunique()
-    out["n_questions_draws"] = d.groupby("model")["draw"].nunique()
+    out = pd.DataFrame(index=pd.Index(block.models, name="model_pk"))
+    out["n_questions_distinct"] = d.groupby("model_pk")["base_q"].nunique()
+    out["n_questions_draws"] = d.groupby("model_pk")["draw"].nunique()
     for t in ("dataset", "market"):
-        dt = d[d["qtype"] == t]
-        out[f"n_questions_distinct_{t}"] = dt.groupby("model")["base_q"].nunique()
-        out[f"n_questions_draws_{t}"] = dt.groupby("model")["draw"].nunique()
+        dt = d[d["question_type"] == t]
+        out[f"n_questions_distinct_{t}"] = dt.groupby("model_pk")["base_q"].nunique()
+        out[f"n_questions_draws_{t}"] = dt.groupby("model_pk")["draw"].nunique()
     return out.fillna(0).astype(int).reset_index()
 
 
@@ -1068,8 +1087,8 @@ def summarize(
 ):
     """Per model x score type x arm x interval method: coverage and tracking."""
     truth = block.truth.stack().rename("truth").reset_index()
-    truth.columns = ["model", "score_type", "truth"]
-    r = records.merge(truth, on=["model", "score_type"], how="left")
+    truth.columns = ["model_pk", "score_type", "truth"]
+    r = records.merge(truth, on=["model_pk", "score_type"], how="left")
     has_iv = np.isfinite(r["lower"]) & np.isfinite(r["upper"]) & np.isfinite(r["truth"])
     r["has_interval"] = has_iv
     r["covered"] = has_iv & (r["lower"] <= r["truth"]) & (r["truth"] <= r["upper"])
@@ -1079,7 +1098,7 @@ def summarize(
     r["has_estimate"] = np.isfinite(r["estimate"])
     r["valid_reps_if_estimate"] = np.where(r["has_estimate"], r["n_valid_reps"], np.nan)
 
-    keys = ["model", "score_type", "arm", "method"]
+    keys = ["model_pk", "score_type", "arm", "method"]
     g = r.groupby(keys)
     s = pd.DataFrame(
         {
@@ -1100,24 +1119,24 @@ def summarize(
     t["no_dataset"] = t["n_questions_draws_dataset"] == 0
     t["no_market"] = t["n_questions_draws_market"] == 0
     count_cols = [c for c in t.columns if c.startswith("n_questions_")]
-    tg = t.groupby("model")
+    tg = t.groupby("model_pk")
     per_model = pd.DataFrame(
         {
             "n_worlds": n_worlds,
             "n_worlds_no_dataset": tg["no_dataset"].sum(),
             "n_worlds_no_market": tg["no_market"].sum(),
             "n_worlds_no_dataset_or_market": (t["no_dataset"] | t["no_market"])
-            .groupby(t["model"])
+            .groupby(t["model_pk"])
             .sum(),
         }
     )
-    medians = t[t["included"]].groupby("model")[count_cols].median()
+    medians = t[t["included"]].groupby("model_pk")[count_cols].median()
     medians.columns = [f"median_{c}" for c in medians.columns]
     per_model = per_model.join(medians).join(block.model_info).reset_index()
 
     lead = list(block.model_info.columns)
-    summary = per_model.merge(s, on="model", how="right")
-    first = ["model"] + lead
+    summary = per_model.merge(s, on="model_pk", how="right")
+    first = ["model_pk"] + lead
     summary = summary[first + [c for c in summary.columns if c not in first]]
     return summary.sort_values(keys).reset_index(drop=True)
 
@@ -1125,13 +1144,13 @@ def summarize(
 def coverage_wide(summary: pd.DataFrame) -> pd.DataFrame:
     """Coverage with one column per arm x interval method."""
     wide = summary.pivot_table(
-        index=["model", "score_type"],
+        index=["model_pk", "score_type"],
         columns=["arm", "method"],
         values="coverage",
         dropna=False,
     )
     wide.columns = [f"coverage_{a}_{m}" for a, m in wide.columns]
-    lead = summary.groupby(["model", "score_type"])[["model_name", "truth"]].first()
+    lead = summary.groupby(["model_pk", "score_type"])[["model", "truth"]].first()
     return lead.join(wide).reset_index()
 
 

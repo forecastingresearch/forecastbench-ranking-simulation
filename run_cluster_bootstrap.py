@@ -172,11 +172,13 @@ def save_results(name: str, description: str, results: dict, folder: str) -> Non
 def model_table(summary: pd.DataFrame) -> pd.DataFrame:
     """One row per model (and score type): truth, then coverage and mean interval
     width for every arm x method, then miss rates and run tracking."""
-    keys = ["model", "score_type"]
+    keys = ["model_pk", "score_type"]
     lead_cols = [
-        "model_name",
+        "model",
         "organization",
-        "kind",
+        "external_submission",
+        "forecastbench_llm",
+        "forecastbench_comparison_model",
         "n_rounds_present",
         "full_data_n_questions",
         "full_data_n_questions_dataset",
@@ -213,7 +215,7 @@ def calibration_summary(runs: dict) -> pd.DataFrame:
     interval method."""
     rows = []
     for label, (config, summary) in runs.items():
-        s = summary[~summary["model_name"].isin(SUMMARY_EXCLUDED_MODELS)]
+        s = summary[~summary["model"].isin(SUMMARY_EXCLUDED_MODELS)]
         for (st, arm, method), d in s.groupby(["score_type", "arm", "method"]):
             c = d["coverage"].dropna()
             rows.append(
@@ -305,7 +307,7 @@ def main():
         print(f"\nBlock (R={n_rounds}): {rounds}")
         print("Loading forecasts...")
         df_block = load_block(args.data_dir, rounds)
-        n_models = df_block["model"].nunique()
+        n_models = df_block["model_pk"].nunique()
         print(f"Loaded {len(df_block):,} forecasts from {n_models} models")
 
         for name, n_boot in itertools.product(args.scenarios, args.B):
@@ -323,7 +325,7 @@ def main():
             save_results(name, scenario["description"], results, folder)
             runs[label] = (config, results["summary"])
 
-            cols = ["model_name", "score_type", "truth"] + [
+            cols = ["model", "score_type", "truth"] + [
                 c for c in results["coverage_wide"].columns if c.startswith("coverage_")
             ]
             with pd.option_context("display.width", 200, "display.max_rows", 200):
