@@ -5,11 +5,15 @@ Draft Workplan, Phase 1, Proposal 1.
 Double (iterated) bootstrap on real multi-round ForecastBench data:
 
 1. Take R consecutive tournament rounds starting at T_start (the "block").
-2. Count the forecasts to draw (question x round x horizon units), by stratum.
+2. Count the forecasts to draw (question x round x horizon units) from each question
+   source (acled, fred, metaculus, ...). Each source holds only dataset or only
+   market questions, so this also fixes the dataset/market split.
 3. Score every model on the full block with production's filtering and scoring
-   rules, on the Brier Index scale. This full-data score is the "truth".
+   rules, on the Brier Index scale: overall, and on dataset and market questions
+   alone. These full-data scores are the "truth".
 4. Outer bootstrap: make W worlds by drawing whole questions (all rounds and
-   horizons in the block) with replacement until the step-2 target is reached.
+   horizons in the block) with replacement from each source until the source's
+   step-2 target is reached.
 5. Inner bootstrap: in each world, run B replications for each arm (resampling unit):
    question, question x round, question x horizon, and production's unit
    (question x round x horizon). Build Wald, percentile, pivotal, BCa and
@@ -18,7 +22,8 @@ Double (iterated) bootstrap on real multi-round ForecastBench data:
    studentized interval uses a delta-method standard error that treats the arm's
    units as independent (stratified), computed in the world and in every
    replication.
-6. Record, per model, how often each interval covers the truth.
+6. Record, per model and score (overall, dataset, market), how often each interval
+   covers the truth.
 
 By default the dataset difficulty model (question fixed effects) is fit once, on the
 full block, and those effects are reused in every world and replication; market
@@ -100,7 +105,7 @@ LEGACY_WEB_SEARCH_MODEL_RUNS = {
 ARMS = ("question", "question_round", "question_horizon", "production")
 INTERVAL_METHODS = ("wald", "percentile", "pivotal", "bca", "studentized")
 SCORE_TYPES = ("dataset", "market", "overall")
-STRATA_OPTIONS = ("type", "none", "source")
+STRATA_OPTIONS = ("source", "type", "none")
 TARGET_OPTIONS = ("forecasts", "questions")
 Z_975 = 1.959963984540054
 
@@ -115,13 +120,13 @@ class StudyConfig:
     n_worlds: int  # W: number of worlds (outer bootstrap)
     n_boot: int  # B: replications per world and arm (inner bootstrap)
     # Step 2 / 4-5 sensitivities
-    strata: str = "type"  # "type" (dataset vs market), "none", or "source"
+    strata: str = "source"  # "source", "type" (dataset vs market), or "none"
     target: str = "forecasts"  # draw until "forecasts" or a fixed number of "questions"
     # Step 1 sensitivity: keep only models present in every round of the block
     balanced_block: bool = False
     arms: Tuple[str, ...] = ARMS
     methods: Tuple[str, ...] = INTERVAL_METHODS
-    score_types: Tuple[str, ...] = ("overall",)
+    score_types: Tuple[str, ...] = SCORE_TYPES
     # Production's round rules: >= MIN_DAYS old on `as_of` (default: today) and the
     # Naive Forecaster has enough resolved questions
     apply_round_eligibility: bool = True

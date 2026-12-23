@@ -82,7 +82,7 @@ python run_simulation.py
 
 ### Overview
 
-The simulation uses several consecutive rounds of real forecasts. It draws simulated worlds by whole question (all rounds and horizons), then bootstraps each world with four resampling units: question, question × round, question × horizon, and production's question × round × horizon. It reports how often each unit's 95% intervals (Wald, percentile, pivotal, BCa, studentized) contain each model's full-data score.
+The simulation uses several consecutive rounds of real forecasts. It draws simulated worlds by whole question (all rounds and horizons) within each question source, then bootstraps each world with four resampling units: question, question × round, question × horizon, and production's question × round × horizon. It reports how often each unit's 95% intervals (Wald, percentile, pivotal, BCa, studentized) contain each model's full-data overall, dataset and market scores.
 
 ### Data
 

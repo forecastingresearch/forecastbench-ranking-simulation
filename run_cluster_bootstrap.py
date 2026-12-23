@@ -63,19 +63,19 @@ CLEANUP_OUTPUT = False
 # rounds) are set with --t-start and --R.
 SCENARIOS = {
     "main": {
-        "description": "Main plan: dataset/market strata, draw to the forecast target",
+        "description": "Main plan: draw by question source, to the forecast target",
     },
     "balanced_block": {
         "description": "Step 1: only models present in every round of the block",
         "balanced_block": True,
     },
-    "no_type_strata": {
-        "description": "Step 2: one stratum (no dataset/market split)",
-        "strata": "none",
+    "type_strata": {
+        "description": "Step 2: draw by dataset/market only, not by source",
+        "strata": "type",
     },
-    "source_strata": {
-        "description": "Step 2: stratify by question source",
-        "strata": "source",
+    "no_strata": {
+        "description": "Step 2: one stratum (no source or dataset/market split)",
+        "strata": "none",
     },
     "fixed_questions": {
         "description": "Steps 2, 4-5: draw a fixed number of questions (or arm units)",
@@ -97,7 +97,10 @@ def parse_args():
     p.add_argument("--scenarios", nargs="+", default=["main"], choices=list(SCENARIOS))
     p.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
     p.add_argument(
-        "--score-types", nargs="+", default=["overall"], choices=list(SCORE_TYPES)
+        "--score-types",
+        nargs="+",
+        default=list(SCORE_TYPES),
+        choices=list(SCORE_TYPES),
     )
     p.add_argument("--n-jobs", type=int, default=N_JOBS)
     p.add_argument("--seed", type=int, default=RANDOM_SEED)
