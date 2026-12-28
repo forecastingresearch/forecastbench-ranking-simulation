@@ -110,5 +110,3 @@ python run_out_of_sample.py                        # all seven tables
 python run_out_of_sample.py --tables 1 2           # only these tables
 python run_out_of_sample.py --tables 2 --use-saved # from the saved z values of an earlier run
 ```
-
-Tables 1-5 come from the main run. Table 6 (training and test periods of equal length) and Table 7 (every possible first round) each need their own, longer run. By default, only rounds that were eligible on 2026-12-27 are used; change this with `--as-of`.
