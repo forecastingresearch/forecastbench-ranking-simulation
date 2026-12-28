@@ -1,9 +1,10 @@
 # Ranking Simulation
 
-Two simulation environments for `ForecastBench`:
+Three simulation environments for `ForecastBench`:
 
 1. **Ranking simulation:** testing different ranking methods for `ForecastBench`.
 2. **Cluster bootstrap coverage study:** testing the coverage of different bootstrapping methods for constructing confidence intervals for individual forecaster skill.
+3. **Out-of-sample test:** testing the bootstrap standard errors against each model's score in the next round.
 
 ## Project Structure
 ```
@@ -11,6 +12,7 @@ ranking-simulation/
 ├── src/                        # Main source code
 │   ├── ranking_sim.py          # Core simulation functions
 │   ├── cluster_bootstrap.py    # Cluster bootstrap coverage study
+│   ├── out_of_sample.py        # Out-of-sample test
 │   └── model_release_dates.py  # LLM release dates for the coverage study
 ├── tests/                      # Unit tests
 │   └── test_ranking_sim.py     # Test suite
@@ -21,7 +23,8 @@ ranking-simulation/
 │   ├── processed/              # Processed data
 │   └── results/                # Simulation outputs
 ├── run_simulation.py           # Main script to run simulations
-└── run_cluster_bootstrap.py    # Main script to run the coverage study
+├── run_cluster_bootstrap.py    # Main script to run the coverage study
+└── run_out_of_sample.py        # Main script to run the out-of-sample test
 ```
 
 ## Setup
@@ -93,3 +96,19 @@ Put ForecastBench's processed forecast sets (one folder per forecast due date) i
 ```bash
 python run_cluster_bootstrap.py
 ```
+
+## 3. Out-of-sample test
+
+### Overview
+
+For each number of earlier rounds t, the test compares a model's score on rounds 1 to t with its score on the next round. It divides the difference by its bootstrap standard error, re-estimating question difficulty in every replication, to get a z value. It does this for production's resampling and for whole questions. If the standard errors are right, the z values have a standard deviation near 1. It uses the same data as the coverage study.
+
+### Usage
+
+```bash
+python run_out_of_sample.py                        # all seven tables
+python run_out_of_sample.py --tables 1 2           # only these tables
+python run_out_of_sample.py --tables 2 --use-saved # from the saved z values of an earlier run
+```
+
+Tables 1-5 come from the main run. Table 6 (training and test periods of equal length) and Table 7 (every possible first round) each need their own, longer run. By default, only rounds that were eligible on 2026-12-27 are used; change this with `--as-of`.
