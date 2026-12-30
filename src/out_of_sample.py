@@ -35,7 +35,6 @@ from cluster_bootstrap import (
     IMPUTED_MODEL_KEY,
     StudyConfig,
     _arm_units,
-    _pair_key,
     eligible_rounds,
     load_block,
     prepare_block,
@@ -284,12 +283,7 @@ def run_split(df: pd.DataFrame, rounds: List[str], t: int, config) -> pd.DataFra
     records = []
     for method in METHODS:
         rng = np.random.default_rng([config.seed, t, METHODS.index(method)])
-        # Production draws within each round and source. A whole question can be in
-        # several rounds, so it is drawn within its source.
-        stratum = b.stratum
-        if method == "production":
-            stratum = _pair_key(b.round_code, b.stratum)
-        units = _arm_units(method, b.cluster, b.fid, b.round_code, b.horizon, stratum)
+        units = _arm_units(method, b.cluster, b.fid, b.round_code, b.horizon, b.stratum)
         unit_of_fid = np.empty(len(split.effect), dtype=np.int64)
         for u, unit_rows in enumerate(units.rows):
             unit_of_fid[b.fid[unit_rows]] = u
