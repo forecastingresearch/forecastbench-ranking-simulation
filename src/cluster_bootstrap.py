@@ -16,9 +16,10 @@ Double (iterated) bootstrap on real multi-round ForecastBench data:
    step-2 target is reached.
 5. Inner bootstrap: in each world, run B replications for each arm (resampling unit):
    question, question x round, question x horizon, and production's unit
-   (question x round x horizon). Build Wald, percentile, pivotal, BCa and
-   studentized (bootstrap-t) 95% intervals. BCa's acceleration comes from a
-   leave-one-unit-out jackknife over the arm's resampling units in the world; the
+   (question x round x horizon). Units are drawn within each source, and within each
+   round and source for production's unit, as in production. Build Wald, percentile,
+   pivotal, BCa and studentized (bootstrap-t) 95% intervals. BCa's acceleration comes
+   from a leave-one-unit-out jackknife over the arm's resampling units in the world; the
    studentized interval uses a delta-method standard error that treats the arm's
    units as independent (stratified), computed in the world and in every
    replication.
@@ -744,8 +745,9 @@ def _arm_units(arm: str, cluster, fid, round_code, horizon, stratum) -> Units:
         unit = _pair_key(cluster, round_code)
     elif arm == "question_horizon":
         unit = _pair_key(cluster, horizon)
-    else:  # production: question x round x horizon
+    else:  # production: question x round x horizon, drawn within each round
         unit = fid
+        stratum = _pair_key(round_code, stratum)
     return Units(unit, fid, stratum)
 
 
