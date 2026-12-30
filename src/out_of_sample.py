@@ -6,8 +6,9 @@ rounds):
 1. Score every model on rounds 1..t (A) and on the test period (B), using one
    difficulty fit on all of these rounds. Dataset forecasts are kept only at horizons
    that have resolved in the test period.
-2. Resample all of these rounds together, by question source: question x round x
-   horizon units ("production") or whole questions ("question").
+2. Resample all of these rounds: question x round x horizon units, drawn within each
+   round and source as in production ("production"), or whole questions, drawn within
+   each source ("question").
 3. Re-estimate difficulty on the resampled data and recompute A* - B*. Repeat n_boot
    times.
 4. z = (A - B) / SD(A* - B*). If the standard errors are right and skill is stable, z
@@ -34,6 +35,7 @@ from cluster_bootstrap import (
     IMPUTED_MODEL_KEY,
     StudyConfig,
     _arm_units,
+    _pair_key,
     eligible_rounds,
     load_block,
     prepare_block,
@@ -203,36 +205,35 @@ class Split:
             [np.stack([overall, dataset, market], axis=1), by_source], axis=1
         )
 
-    def variance_parts(self, unit_of_fid: np.ndarray) -> np.ndarray:
-        """Var(A*), Var(B*) and Cov(A*, B*) when whole units are drawn within source.
+    def variance_parts(
+        self, unit_of_fid: np.ndarray, stratum_of_unit: np.ndarray
+    ) -> np.ndarray:
+        """Var(A*), Var(B*) and Cov(A*, B*) when whole units are drawn within strata.
 
-        Calculated directly from the unit sums, with question difficulty held fixed.
-        Returns (Var A*, Var B*, Cov) x the columns of scores() x model.
+        Calculated directly by the delta method, with question difficulty held fixed.
+        Returns (Var A*, Var B*, Cov) x (overall, dataset, market) x model.
         """
-        ones = np.ones(len(self.effect))
-        total, n = self.group_sums(ones)
-        period, d = self.is_test.astype(int), self.source_is_dataset
-        mean = total / np.maximum(n, 1)
-        deviation = self.answered * (
-            self.brier - self.difficulty(ones)[:, None] - mean[period, self.source]
-        )
-        by_unit = np.zeros((2, unit_of_fid.max() + 1, len(self.models)))
-        np.add.at(by_unit, (period, unit_of_fid), deviation)
-        in_source = np.zeros((len(self.sources), by_unit.shape[1]))
-        in_source[self.source, unit_of_fid] = 1
-
-        def products(x):
-            return np.stack([x[0] ** 2, x[1] ** 2, x[0] * x[1]])
-
-        parts = in_source @ products(by_unit)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            dataset = parts[:, d].sum(axis=1) / products(n[:, d].sum(axis=1))
-            market = parts[:, ~d].sum(axis=1) / products(n[:, ~d].sum(axis=1))
-            by_source = parts / products(n)
-        overall = 0.25 * dataset + 0.25 * market
-        return np.concatenate(
-            [np.stack([overall, dataset, market], axis=1), by_source], axis=1
-        )
+        n_units, n_models = len(stratum_of_unit), len(self.models)
+        adjusted = self.brier - self.difficulty(np.ones(len(self.effect)))[:, None]
+        stratum_size = np.bincount(stratum_of_unit)[:, None]
+        parts = []
+        for in_type in (self.is_dataset, ~self.is_dataset):
+            # Effect of one more draw of a unit on each model's A and B
+            influence = np.zeros((2, n_units, n_models))
+            for period, in_period in enumerate((~self.is_test, self.is_test)):
+                weight = self.answered * (in_type & in_period)[:, None]
+                with np.errstate(invalid="ignore"):
+                    weight = weight / weight.sum(axis=0)
+                deviation = weight * (adjusted - (weight * adjusted).sum(axis=0))
+                np.add.at(influence[period], unit_of_fid, deviation)
+                stratum_sum = np.zeros((len(stratum_size), n_models))
+                np.add.at(stratum_sum, stratum_of_unit, influence[period])
+                stratum_mean = stratum_sum / np.maximum(stratum_size, 1)
+                influence[period] -= stratum_mean[stratum_of_unit]
+            a, b = influence
+            parts.append([(x * y).sum(axis=0) for x, y in ((a, a), (b, b), (a, b))])
+        dataset, market = np.array(parts)
+        return np.stack([0.25 * dataset + 0.25 * market, dataset, market], axis=1)
 
     def check_against_production(self):
         """The direct difficulty fit must reproduce production's full-data scores."""
@@ -283,11 +284,16 @@ def run_split(df: pd.DataFrame, rounds: List[str], t: int, config) -> pd.DataFra
     records = []
     for method in METHODS:
         rng = np.random.default_rng([config.seed, t, METHODS.index(method)])
-        units = _arm_units(method, b.cluster, b.fid, b.round_code, b.horizon, b.stratum)
+        # Production draws within each round and source. A whole question can be in
+        # several rounds, so it is drawn within its source.
+        stratum = b.stratum
+        if method == "production":
+            stratum = _pair_key(b.round_code, b.stratum)
+        units = _arm_units(method, b.cluster, b.fid, b.round_code, b.horizon, stratum)
         unit_of_fid = np.empty(len(split.effect), dtype=np.int64)
         for u, unit_rows in enumerate(units.rows):
             unit_of_fid[b.fid[unit_rows]] = u
-        targets = units.counts("questions")  # as many units per source as in the data
+        targets = units.counts("questions")  # as many units per stratum as in the data
         reps = np.empty((config.n_boot,) + diff.shape)
         for i in range(config.n_boot):
             drawn = units.draw(rng, targets, "questions")
@@ -300,7 +306,10 @@ def run_split(df: pd.DataFrame, rounds: List[str], t: int, config) -> pd.DataFra
             var = np.where(valid, (reps - mean) ** 2, 0).sum(axis=0) / (n_valid - 1)
             se = np.sqrt(var)
             z = np.where(se > 0, diff / se, np.nan)
-        var_a, var_b, cov = split.variance_parts(unit_of_fid)
+        # Overall, dataset and market scores only: no table needs them by source
+        parts = np.full((3,) + diff.shape, np.nan)
+        parts[:, :3] = split.variance_parts(unit_of_fid, units.stratum)
+        var_a, var_b, cov = parts
 
         for name, j, models in _reported_scores(split, config):
             m = np.flatnonzero(models & np.isfinite(z[j]))
